@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research Bot</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f3f5f4, #141817);
+    --surface: light-dark(#ffffff, #1e2422);
+    --text: light-dark(#1b2421, #e6ecea);
+    --muted: light-dark(#5a6762, #9caaa5);
+    --line: light-dark(#d7dedb, #35403c);
+    --accent: light-dark(#0b6b57, #6fd0b8);
+    --on-accent: light-dark(#ffffff, #0c1f1a);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100dvh; display: flex; flex-direction: column;
+    background: var(--page); color: var(--text);
+    font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+  }
+  header, #messages, footer { width: 100%; max-width: 780px; margin: 0 auto; padding: 14px 16px; }
+  header { display: flex; justify-content: space-between; align-items: center; }
+  h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  #messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .message { max-width: 88%; padding: 10px 14px; border-radius: 10px; overflow-wrap: anywhere; }
+  .bot { align-self: flex-start; background: var(--surface); border: 1px solid var(--line); }
+  .user { align-self: flex-end; background: var(--accent); color: var(--on-accent); white-space: pre-wrap; }
+  .waiting { color: var(--muted); }
+  .message > :first-child { margin-top: 0; }
+  .message > :last-child { margin-bottom: 0; }
+  .message p, .message ul, .message ol { margin: 8px 0; }
+  .message ul, .message ol { padding-left: 22px; }
+  .message h2 { margin: 16px 0 6px; font-size: 17px; }
+  .message hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
+  code { font: 0.9em Consolas, monospace; background: var(--page); padding: 1px 5px; border-radius: 4px; }
+  .table { overflow-x: auto; margin: 8px 0; }
+  table { border-collapse: collapse; font-size: 14px; overflow-wrap: normal; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+  button, input { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  button { padding: 7px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .55; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #shortcuts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 14px; }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; padding: 10px 12px; }
+  form button { background: var(--accent); color: var(--on-accent); border-color: var(--accent); padding: 0 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Research Bot</h1>
+  <button id="new-chat" type="button">New chat</button>
+</header>
+<main id="messages" role="log" aria-label="Conversation"></main>
+<footer>
+  <div id="shortcuts">
+    <button type="button" data-send="data collection">Data collection</button>
+    <button type="button" data-send="analysis parameters">Analysis parameters</button>
+    <button type="button" data-send="report generation">Report generation</button>
+    <button type="button" data-send="status">Status</button>
+    <button type="button" data-send="cancel">Cancel</button>
+  </div>
+  <form>
+    <input id="text" aria-label="Message" placeholder="Type your answer" autocomplete="off" maxlength="500">
+    <button type="submit">Send</button>
+  </form>
+</footer>
+<script>
+const messages = document.getElementById("messages");
+const input = document.getElementById("text");
+const buttons = document.querySelectorAll("button");
+
+// The user ID stays in this browser, so the bot remembers preferences between chats.
+let user = localStorage.getItem("user");
+if (!user) localStorage.setItem("user", user = crypto.randomUUID());
+let conversation;
+
+// --- Markdown. Builds elements with textContent, so replies can never inject HTML. ---
+
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) addInline(node, text);
+  return node;
+}
+
+function addInline(parent, text) {
+  for (const part of text.split(/(\*\*.+?\*\*|`.+?`|\*[^*\s][^*]*\*)/)) {
+    const [tag, trim] = /^\*\*.+\*\*$/.test(part) ? ["strong", 2]
+      : /^`.+`$/.test(part) ? ["code", 1]
+      : /^\*[^*]+\*$/.test(part) ? ["em", 1] : [null, 0];
+    if (!tag) { parent.append(part); continue; }
+    const node = document.createElement(tag);
+    node.textContent = part.slice(trim, -trim);
+    parent.append(node);
+  }
+}
+
+function renderTable(rows) {
+  const table = element("table");
+  rows.forEach((row, index) => {
+    if (index === 1 && /^[\s|:-]+$/.test(row)) return;
+    const line = table.insertRow();
+    for (const cell of row.trim().replace(/^\||\|$/g, "").split("|")) {
+      line.append(element(index === 0 ? "th" : "td", cell.trim()));
+    }
+  });
+  const wrapper = element("div");
+  wrapper.className = "table";
+  wrapper.append(table);
+  return wrapper;
+}
+
+function renderMarkdown(parent, text) {
+  const lines = text.split("\n");
+  let list = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    const item = line.match(/^(?:([-*])|\d+\.)\s+(.*)/);
+    if (item) {
+      const tag = item[1] ? "ul" : "ol";
+      if (list?.localName !== tag) parent.append(list = element(tag));
+      list.append(element("li", item[2]));
+      continue;
+    }
+    if (!line) continue;
+    list = null;
+    if (line.startsWith("|")) {
+      const rows = [];
+      while (lines[i]?.trim().startsWith("|")) rows.push(lines[i++]);
+      i--;
+      parent.append(renderTable(rows));
+    } else if (/^-{3,}$/.test(line)) parent.append(element("hr"));
+    else if (/^#+\s/.test(line)) parent.append(element("h2", line.replace(/^#+\s+/, "")));
+    else parent.append(element("p", line));
+  }
+}
+
+// --- Chat ---
+
+function addMessage(kind, text) {
+  const node = document.createElement("div");
+  node.className = `message ${kind}`;
+  if (kind === "bot") renderMarkdown(node, text);
+  else node.textContent = text;
+  messages.append(node);
+  // Show the start of a long reply, not its end.
+  node.scrollIntoView({ block: node.offsetHeight > messages.clientHeight ? "start" : "end" });
+  return node;
+}
+
+async function ask(text) {
+  const response = await fetch("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "message", id: crypto.randomUUID(), text,
+      channelId: "web", serviceUrl: location.origin,
+      from: { id: user }, recipient: { id: "research-bot" },
+      conversation: { id: conversation }, deliveryMode: "expectReplies",
+    }),
+    signal: AbortSignal.timeout(90000),
+  });
+  if (!response.ok) throw new Error(response.status);
+  const { activities } = await response.json();
+  return activities.filter(activity => activity.type === "message").map(activity => activity.text);
+}
+
+let busy = false;
+async function send(text, showText = true) {
+  if (busy || !text) return;
+  busy = true;
+  buttons.forEach(button => button.disabled = true);
+  if (showText) addMessage("user", text);
+  const waiting = addMessage("waiting", "Working…");
+  try {
+    const replies = await ask(text);
+    waiting.remove();
+    replies.forEach(reply => addMessage("bot", reply));
+  } catch {
+    waiting.remove();
+    addMessage("bot", "I couldn't reach the bot. Check that `main.py` is running, then send your message again.");
+    if (showText) input.value = text;
+  }
+  busy = false;
+  buttons.forEach(button => button.disabled = false);
+  input.focus();
+}
+
+function newChat() {
+  conversation = crypto.randomUUID();
+  messages.replaceChildren();
+  send("hello", false);
+}
+
+document.querySelector("form").addEventListener("submit", event => {
+  event.preventDefault();
+  const text = input.value.trim();
+  if (busy || !text) return;
+  input.value = "";
+  send(text);
+});
+document.querySelectorAll("[data-send]").forEach(button =>
+  button.addEventListener("click", () => send(button.dataset.send)));
+document.getElementById("new-chat").addEventListener("click", newChat);
+newChat();
+</script>
+</body>
+</html>
